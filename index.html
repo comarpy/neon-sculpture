@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#04050a">
+<title>NEON SCULPTURE</title>
+<style>
+  * { box-sizing: border-box; margin:0; padding:0; -webkit-tap-highlight-color: transparent; }
+  html, body { width:100%; height:100%; overflow:hidden; background:#04050a; color:#eef3ff; font-family: ui-rounded, "Hiragino Maru Gothic ProN", system-ui, -apple-system, sans-serif; touch-action:none; user-select:none; -webkit-user-select:none; }
+  canvas { display:block; width:100%; height:100%; }
+  #ui { position:fixed; inset:0; pointer-events:none; }
+  #top { position:absolute; top:env(safe-area-inset-top,0px); left:0; right:0; padding:16px 20px; display:flex; justify-content:space-between; align-items:flex-start; }
+  .brand .name { font-size:13px; font-weight:800; letter-spacing:.28em; color:#dfe8ff; opacity:.9; }
+  .brand .sub { font-size:10px; letter-spacing:.18em; color:#9aa8d8; margin-top:6px; }
+  #shapeName { font-size:11px; letter-spacing:.2em; color:#9df6ff; padding:8px 12px; border:1px solid rgba(157,246,255,.25); border-radius:999px; background:rgba(157,246,255,.06); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+  #bottom { position:absolute; bottom:max(18px, env(safe-area-inset-bottom)); left:0; right:0; display:flex; flex-direction:column; align-items:center; gap:14px; }
+  #hint { font-size:11px; letter-spacing:.14em; color:#b8c5ea; opacity:.75; transition:opacity .8s; text-align:center; line-height:1.9; }
+  #hint.hide { opacity:0; }
+  #btns { display:flex; gap:10px; pointer-events:auto; }
+  .btn {
+    pointer-events:auto;
+    padding:12px 18px; border-radius:999px; border:1px solid rgba(255,255,255,.18);
+    background:rgba(255,255,255,.06); color:#f3f6ff; font-size:12px; font-weight:700; letter-spacing:.14em;
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    box-shadow: 0 8px 30px rgba(0,0,0,.25), inset 0 0 0 1px rgba(255,255,255,.04);
+    cursor:pointer;
+  }
+  .btn:active { transform:scale(.97); background:rgba(124,247,255,.12); }
+  #credit { position:absolute; right:16px; bottom:max(18px, env(safe-area-inset-bottom)); font-size:9px; letter-spacing:.16em; color:#8f9bc8; opacity:.55; writing-mode:vertical-rl; transform:rotate(180deg); }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui">
+  <div id="top">
+    <div class="brand">
+      <div class="name">NEON SCULPTURE</div>
+      <div class="sub">TOUCH-REACTIVE 3D PARTICLES</div>
+    </div>
+    <div id="shapeName">TORUS KNOT</div>
+  </div>
+  <div id="bottom">
+    <div id="hint">ドラッグで回転 ・ 触れると粒子が踊る<br>ダブルタップで形を変える</div>
+    <div id="btns">
+      <button class="btn" id="morphBtn">MORPH</button>
+      <button class="btn" id="colorBtn">COLOR</button>
+    </div>
+  </div>
+  <div id="credit">LOCAL LLM DEMO</div>
+</div>
+<script>
+(() => {
+  'use strict';
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const shapeNameEl = document.getElementById('shapeName');
+  const hintEl = document.getElementById('hint');
+  const morphBtn = document.getElementById('morphBtn');
+  const colorBtn = document.getElementById('colorBtn');
+
+  let W=0, H=0, DPR=1, CX=0, CY=0;
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = Math.floor(W*DPR);
+    canvas.height = Math.floor(H*DPR);
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+    CX = W/2; CY = H*0.48;
+  }
+  window.addEventListener('resize', resize, {passive:true});
+  resize();
+
+  const TAU = Math.PI*2;
+  const rand = (a,b)=>Math.random()*(b-a)+a;
+  const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
+  const lerp = (a,b,t)=>a+(b-a)*t;
+
+  // palette themes
+  const palettes = [
+    {name:'AURORA', a:[80,220,255], b:[255,90,200], c:[170,120,255]},
+    {name:'SOLAR',  a:[255,210,90], b:[255,90,80],  c:[255,150,60]},
+    {name:'OCEAN',  a:[60,255,200], b:[60,140,255], c:[140,255,240]},
+    {name:'GHOST',  a:[220,235,255], b:[120,160,255], c:[180,255,255]},
+  ];
+  let paletteIndex = 0;
+
+  // shapes
+  function shapeTorusKnot(i, n) {
+    const t = (i/n) * TAU * 3; // p=3,q=2 torus knot
+    const p=2, q=3;
+    const r = 0.55 + 0.25*Math.cos(q*t);
+    const x = r*Math.cos(p*t);
+    const y = r*Math.sin(p*t);
+    const z = 0.25*Math.sin(q*t);
+    return {x,y,z};
+  }
+  function shapeSphere(i, n) {
+    // fibonacci sphere
+    const phi = Math.acos(1 - 2*(i+0.5)/n);
+    const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+    const r = 0.82;
+    return { x:r*Math.sin(phi)*Math.cos(theta), y:r*Math.cos(phi)*0.95, z:r*Math.sin(phi)*Math.sin(theta) };
+  }
+  function shapeHelix(i, n) {
+    const t = (i/n) * TAU * 5;
+    const strand = i%2===0 ? 0 : Math.PI;
+    const r = 0.45;
+    const x = r*Math.cos(t+strand);
+    const z = r*Math.sin(t+strand);
+    const y = ((i/n)-0.5)*1.7;
+    // add rungs occasionally
+    if (i%18 < 2) {
+      const tt = (i%18)/1;
+      const x2 = lerp(r*Math.cos(t), r*Math.cos(t+Math.PI), tt);
+      const z2 = lerp(r*Math.sin(t), r*Math.sin(t+Math.PI), tt);
+      return {x:x2,y,z:z2};
+    }
+    return {x,y,z};
+  }
+  function shapeFlower(i, n) {
+    // rose / flower in 3D
+    const t = (i/n) * TAU;
+    const u = (i/n) * Math.PI;
+    const k = 5;
+    const rr = 0.15 + 0.65 * Math.abs(Math.cos(k*t)) * Math.sin(u);
+    const x = rr*Math.cos(t);
+    const z = rr*Math.sin(t);
+    const y = 0.55*Math.cos(u) + 0.15*Math.sin(k*t)*Math.sin(u);
+    return {x,y,z};
+  }
+  function shapeGalaxy(i, n) {
+    const arm = i % 3;
+    const t = (i/n) * 5.5;
+    const angle = t*TAU + (arm*(TAU/3));
+    const radius = 0.12 + t*0.16 + rand(-0.02,0.02);
+    const x = Math.cos(angle)*radius;
+    const z = Math.sin(angle)*radius;
+    const y = (rand(-1,1)) * (0.12/(radius+0.2)) * 0.35;
+    return {x:clamp(x,-1,1), y:clamp(y,-1,1), z:clamp(z,-1,1)};
+  }
+  function shapeWave(i, n) {
+    const side = Math.sqrt(n);
+    const ix = Math.floor(i % side);
+    const iz = Math.floor(i / side);
+    const x = (ix/(side-1)-0.5)*1.7;
+    const z = (iz/(side-1)-0.5)*1.7;
+    const d = Math.sqrt(x*x+z*z);
+    const y = Math.sin(d*4.5)*0.22;
+    return {x,y,z};
+  }
+
+  const shapes = [
+    {name:'TORUS KNOT', fn: shapeTorusKnot},
+    {name:'SPHERE', fn: shapeSphere},
+    {name:'DNA HELIX', fn: shapeHelix},
+    {name:'BLOOM', fn: shapeFlower},
+    {name:'GALAXY', fn: shapeGalaxy},
+    {name:'WAVE', fn: shapeWave},
+  ];
+  let shapeIndex = 0;
+
+  // particles
+  const isMobile = Math.min(window.innerWidth, window.innerHeight) < 700;
+  const N = isMobile ? 1600 : 2600;
+  const pts = [];
+  for (let i=0;i<N;i++) {
+    const s = shapes[0].fn(i,N);
+    pts.push({
+      x:s.x, y:s.y, z:s.z,
+      tx:s.x, ty:s.y, tz:s.z,
+      vx:0, vy:0, vz:0,
+      seed: Math.random(),
+      size: rand(0.8, 2.2)
+    });
+  }
+
+  function setShape(index) {
+    shapeIndex = (index + shapes.length) % shapes.length;
+    const sh = shapes[shapeIndex];
+    shapeNameEl.textContent = sh.name;
+    for (let i=0;i<N;i++) {
+      const t = sh.fn(i,N);
+      pts[i].tx = t.x;
+      pts[i].ty = t.y;
+      pts[i].tz = t.z;
+    }
+    // burst
+    burst = 1;
+  }
+
+  // interaction
+  let rotX = -0.45, rotY = 0.4;
+  let targetRotX = -0.45, targetRotY = 0.4;
+  let dragging = false, lastX=0, lastY=0, moved=0;
+  let pointer = {x:-9999,y:-9999,down:false,active:false};
+  let autoSpin = 0.0032;
+  let burst = 0;
+  let lastTap = 0;
+  let idleTime = 0;
+
+  function getPos(e){ const t=e.touches?e.touches[0]:e; return {x:t.clientX,y:t.clientY}; }
+  function onDown(e){
+    const p = getPos(e);
+    dragging = true; moved = 0; lastX=p.x; lastY=p.y;
+    pointer.x=p.x; pointer.y=p.y; pointer.down=true; pointer.active=true;
+    idleTime = 0; hintEl.classList.add('hide');
+  }
+  function onMove(e){
+    const p = getPos(e);
+    pointer.x=p.x; pointer.y=p.y; pointer.active=true;
+    if (!dragging) return;
+    if (e.cancelable) e.preventDefault();
+    const dx = p.x-lastX, dy=p.y-lastY;
+    moved += Math.abs(dx)+Math.abs(dy);
+    targetRotY += dx * 0.006;
+    targetRotX += dy * 0.006;
+    targetRotX = clamp(targetRotX, -1.35, 1.35);
+    lastX=p.x; lastY=p.y;
+  }
+  function onUp(e){
+    dragging=false; pointer.down=false;
+    const now = performance.now();
+    if (moved < 8 && now - lastTap < 320) {
+      // double tap -> morph
+      setShape(shapeIndex+1);
+      lastTap = 0;
+    } else if (moved < 8) {
+      lastTap = now;
+    }
+  }
+  canvas.addEventListener('pointerdown', onDown);
+  canvas.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', ()=>{dragging=false; pointer.down=false;});
+  document.addEventListener('touchmove', (e)=>{ if(e.cancelable) e.preventDefault(); }, {passive:false});
+
+  morphBtn.addEventListener('click', (e)=>{ e.stopPropagation(); setShape(shapeIndex+1); });
+  colorBtn.addEventListener('click', (e)=>{ e.stopPropagation(); paletteIndex = (paletteIndex+1)%palettes.length; burst=0.7; });
+
+  // projection
+  function project(x,y,z) {
+    // rotate Y
+    const cosY=Math.cos(rotY), sinY=Math.sin(rotY);
+    let x1 = x*cosY - z*sinY;
+    let z1 = x*sinY + z*cosY;
+    // rotate X
+    const cosX=Math.cos(rotX), sinX=Math.sin(rotX);
+    let y2 = y*cosX - z1*sinX;
+    let z2 = y*cosX? (y*sinX + z1*cosX) : (y*sinX + z1*cosX);
+    // fix y2/z2
+    y2 = y*cosX - z1*sinX;
+    z2 = y*sinX + z1*cosX;
+
+    const fov = Math.min(W,H) * 0.95;
+    const camZ = 2.6;
+    const scale = fov / (camZ + z2);
+    return { sx: CX + x1*scale, sy: CY + y2*scale, z:z2, scale };
+  }
+
+  // color
+  function colorFor(p, zNorm) {
+    const pal = palettes[paletteIndex];
+    const t = clamp((zNorm + 1) / 2, 0, 1);
+    let c1, c2, tt;
+    if (t < 0.5) { c1 = pal.a; c2 = pal.c; tt = t/0.5; }
+    else { c1 = pal.c; c2 = pal.b; tt = (t-0.5)/0.5; }
+    const r = Math.round(lerp(c1[0],c2[0],tt));
+    const g = Math.round(lerp(c1[1],c2[1],tt));
+    const b = Math.round(lerp(c1[2],c2[2],tt));
+    return {r,g,b};
+  }
+
+  // precompute background stars
+  const bgStars = [];
+  for (let i=0;i<180;i++) bgStars.push({x:Math.random(), y:Math.random(), r:rand(0.3,1.6), a:rand(0.15,0.7), tw:rand(0,TAU)});
+
+  let lastT = 0;
+  let time = 0;
+
+  function update(dt) {
+    time += dt;
+    idleTime += dt;
+    if (idleTime > 2.5) hintEl.classList.add('hide');
+
+    // smooth rotation
+    if (!dragging) targetRotY += autoSpin;
+    rotY += (targetRotY - rotY) * 0.08;
+    rotX += (targetRotX - rotX) * 0.08;
+
+    burst = Math.max(0, burst - dt*0.8);
+
+    const breathe = 1 + Math.sin(time*0.8)*0.015;
+    const t = time;
+
+    // pointer force in screen space
+    const pActive = pointer.active;
+    const pxp = pointer.x, pyp = pointer.y;
+    const radius = Math.min(W,H) * (pointer.down ? 0.22 : 0.16);
+    const strength = pointer.down ? 0.055 : 0.028;
+
+    for (let i=0;i<N;i++) {
+      const p = pts[i];
+
+      // target with breathing
+      let tx = p.tx * breathe;
+      let ty = p.ty * breathe;
+      let tz = p.tz * breathe;
+
+      // gentle idle wave
+      ty += Math.sin(t*0.9 + p.tx*2.2 + p.seed*3) * 0.012;
+      tx += Math.cos(t*0.7 + p.tz*2.0) * 0.006;
+
+      // spring to target
+      p.vx += (tx - p.x) * 0.018;
+      p.vy += (ty - p.y) * 0.018;
+      p.vz += (tz - p.z) * 0.018;
+
+      // pointer repulsion
+      if (pActive && pxp > -1000) {
+        // project current pos for distance test
+        // quick inline projection for speed
+        const cosY=Math.cos(rotY), sinY=Math.sin(rotY);
+        const x1 = p.x*cosY - p.z*sinY;
+        const z1 = p.x*sinY + p.z*cosY;
+        const cosX=Math.cos(rotX), sinX=Math.sin(rotX);
+        const y2 = p.y*cosX - z1*sinX;
+        const z2 = p.y*sinX + z1*cosX;
+        const fov = Math.min(W,H) * 0.95;
+        const scale = fov / (2.6 + z2);
+        const sx = CX + x1*scale;
+        const sy = CY + y2*scale;
+        const dx = sx - pxp;
+        const dy = sy - pyp;
+        const d = Math.hypot(dx,dy);
+        if (d < radius && d > 0.001) {
+          const f = (1 - d/radius);
+          const ff = f*f * strength;
+          const nx = dx/d;
+          const ny = dy/d;
+          // convert view-space push to world
+          const pxForce = nx * ff;
+          const pyForce = ny * ff;
+          const z1_add = -pyForce*sinX;
+          p.vx += pxForce*cosY - pyForce*sinX*sinY;
+          p.vy += pyForce*cosX;
+          p.vz += -pxForce*sinY - pyForce*sinX*cosY;
+          // a bit of swirl
+          p.vx += (-ny) * ff * 0.35 * (pointer.down ? 1 : 0.4);
+          p.vz += (nx) * ff * 0.25;
+        }
+      }
+
+      // burst impulse
+      if (burst > 0.01) {
+        const bx = p.x, by = p.y, bz = p.z;
+        const bl = Math.hypot(bx,by,bz) || 1;
+        const bf = burst * 0.012 * (0.5 + p.seed*0.5);
+        p.vx += (bx/bl) * bf;
+        p.vy += (by/bl) * bf;
+        p.vz += (bz/bl) * bf;
+      }
+
+      // damping
+      p.vx *= 0.90;
+      p.vy *= 0.90;
+      p.vz *= 0.90;
+
+      p.x += p.vx;
+      p.y += p.vy;
+      p.z += p.vz;
+    }
+  }
+
+  function draw() {
+    ctx.save();
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+    // clear
+    ctx.fillStyle = '#04050a';
+    ctx.fillRect(0,0,W,H);
+
+    // background glow
+    const g1 = ctx.createRadialGradient(CX, CY, 0, CX, CY, Math.min(W,H)*0.7);
+    const pal = palettes[paletteIndex];
+    g1.addColorStop(0, `rgba(${pal.a[0]},${pal.a[1]},${pal.a[2]},0.07)`);
+    g1.addColorStop(0.5, `rgba(${pal.b[0]},${pal.b[1]},${pal.b[2]},0.035)`);
+    g1.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g1;
+    ctx.fillRect(0,0,W,H);
+
+    // stars
+    for (const s of bgStars) {
+      const tw = 0.5 + 0.5*Math.sin(time*0.8 + s.tw);
+      ctx.globalAlpha = s.a * (0.4 + tw*0.6);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(s.x*W, s.y*H, s.r, s.r);
+    }
+    ctx.globalAlpha = 1;
+
+    // project and sort by depth
+    const projected = new Array(N);
+    for (let i=0;i<N;i++) {
+      const p = pts[i];
+      const pr = project(p.x, p.y, p.z);
+      projected[i] = {sx:pr.sx, sy:pr.sy, z:pr.z, scale:pr.scale, seed:p.seed, size:p.size};
+    }
+    projected.sort((a,b)=>a.z - b.z);
+
+    // draw particles
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i=0;i<N;i++) {
+      const p = projected[i];
+      const zNorm = clamp(p.z/1.2, -1, 1);
+      const depth = (zNorm + 1) / 2; // 0 far, 1 near
+      const c = colorFor(p, zNorm);
+      const alpha = 0.12 + depth*0.55;
+      const r = p.size * (0.35 + depth*0.9) * (Math.min(W,H)/420);
+
+      if (p.sx < -20 || p.sx > W+20 || p.sy < -20 || p.sy > H+20) continue;
+
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = `rgb(${c.r},${c.g},${c.b})`;
+      ctx.beginPath();
+      ctx.arc(p.sx, p.sy, r, 0, TAU);
+      ctx.fill();
+
+      // glow for nearest particles (sparse)
+      if (depth > 0.72 && i % 6 === 0) {
+        ctx.globalAlpha = alpha * 0.18;
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy, r*3.5, 0, TAU);
+        ctx.fill();
+      }
+    }
+
+    // core bloom
+    ctx.globalCompositeOperation = 'lighter';
+    const coreR = Math.min(W,H) * 0.18;
+    const cg = ctx.createRadialGradient(CX,CY,0,CX,CY,coreR);
+    cg.addColorStop(0, `rgba(${pal.c[0]},${pal.c[1]},${pal.c[2]},0.06)`);
+    cg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = cg;
+    ctx.fillRect(CX-coreR, CY-coreR, coreR*2, coreR*2);
+
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+
+    // subtle vignette
+    const vg = ctx.createRadialGradient(CX,CY, Math.min(W,H)*0.2, CX,CY, Math.max(W,H)*0.75);
+    vg.addColorStop(0,'rgba(0,0,0,0)');
+    vg.addColorStop(1,'rgba(0,0,0,0.55)');
+    ctx.fillStyle = vg;
+    ctx.fillRect(0,0,W,H);
+
+    ctx.restore();
+  }
+
+  function loop(ts) {
+    if (!lastT) lastT = ts;
+    const dt = Math.min((ts - lastT) / 1000, 0.05);
+    lastT = ts;
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  // initial burst
+  burst = 1.2;
+  requestAnimationFrame(loop);
+
+  // hide hint after a while
+  setTimeout(()=>{ if (idleTime > 3) hintEl.classList.add('hide'); }, 4500);
+})();
+</script>
+</body>
+</html>
